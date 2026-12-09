@@ -1,0 +1,23 @@
+[package]
+name = "vtech-crypto-forecaster"
+version = "0.1.0"
+edition = "2021"
+description = "V-tech Crypto Forecaster - desktop app"
+authors = ["V-tech Software LLC"]
+publish = false
+
+[[bin]]
+name = "VtechCryptoForecaster"
+path = "src/main.rs"
+
+[dependencies]
+eframe = { version = "0.38", default-features = true, features = ["persistence"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+open = "5"
+
+[profile.release]
+opt-level = 3
+lto = true
+strip = true

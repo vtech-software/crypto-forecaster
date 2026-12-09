@@ -1,0 +1,12 @@
+# V-tech Crypto Forecaster engine
+# Install from the engine folder:  python -m pip install -r requirements.txt
+#
+# Phase 1 (data layer) uses only the Python standard library.
+# Phase 2 (backtests and baseline models):
+pandas>=2.2
+numpy>=1.26
+statsmodels>=0.14
+lightgbm>=4.3
+# Phase 3 (deep learning) also needs PyTorch with CUDA for the GPU. It comes
+# from PyTorch's own server, so install it separately (see the README):
+#   python -m pip install torch --index-url https://download.pytorch.org/whl/cu132

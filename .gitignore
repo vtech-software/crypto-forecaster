@@ -1,0 +1,11 @@
+# V-tech Crypto Forecaster
+__pycache__/
+*.pyc
+.venv/
+venv/
+*.db
+*.db-wal
+*.db-shm
+data/
+models/
+app/target/
