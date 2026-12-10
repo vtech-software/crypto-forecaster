@@ -19,8 +19,30 @@ move it, set the engine folder in Settings.
 
 ## Use
 
-- Type a Coinbase symbol (BTC, ETH, SOL ... or a full pair like ETH-USDC),
-  pick hourly or daily candles, and press **Analyze**. It downloads new
+- Type up to four Coinbase symbols (BTC, ETH, XRP, XLM ... or a full pair
+  like ETH-USDC) in the boxes at the top, pick hourly or daily candles, and
+  press **Analyze all**. The line under the boxes says, for each coin, what is
+  already done (greyed, ticked) and what will run, with the total time.
+- **Analyze all** works through the coins one after the other, each doing
+  only what it needs: an update, plus the move-size and direction backtests a
+  coin has never had (about 10 minutes for a new coin). Turn the automatic
+  backtests off in Settings ("First look at a coin").
+- **Full analysis** re-runs both backtests for every coin in the boxes.
+  **Cancel** stops the batch; whatever finished before it is kept.
+- **Your coins** has two views (switch at the top of the box):
+  - **Grid**: a card per coin with its price, gauge (the card border takes the
+    gauge color), a 30-day mini chart with the orange forecast range stretched
+    over the shaded zone on the right (labeled +1d, +7d...), the next-day move
+    and the direction verdict. Click a card to open that coin in full below.
+  - **Compare**: all coins on one chart in percent, each starting at 0% on the
+    first shared day, with each coin's forecast range drawn ahead in its own
+    color. Wider range = bigger expected swing. Hover to read every coin's
+    change at that moment.
+  Each coin keeps its color in both views (1st box blue, 2nd purple, 3rd teal,
+  4th pink).
+- **Watch** adds every coin in the boxes that is not watched yet to the
+  automatic updates in one click.
+- Press **Analyze** later for a quick update only. It downloads new
   candles, trains the chosen models on all history and forecasts from the
   latest candle. The first run for a coin downloads its full history.
 - **Expected move size**: the typical size of the move over each horizon,

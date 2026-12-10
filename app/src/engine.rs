@@ -6,7 +6,41 @@ use serde::{Deserialize, Serialize};
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::Sender;
+
+/// Set by the Cancel button: the running engine command is stopped and the job ends.
+static CANCEL: AtomicBool = AtomicBool::new(false);
+/// Process id of the engine command running now (0 = none).
+static CURRENT_PID: AtomicU32 = AtomicU32::new(0);
+const CANCELLED: &str = "Cancelled";
+
+/// Stop the job: kill the running engine command and skip the remaining steps.
+pub fn cancel() {
+    CANCEL.store(true, Ordering::SeqCst);
+    let pid = CURRENT_PID.load(Ordering::SeqCst);
+    if pid != 0 {
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            let _ = Command::new("taskkill").args(["/PID", &pid.to_string(), "/T", "/F"])
+                .creation_flags(0x0800_0000).status();
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = Command::new("kill").arg(pid.to_string()).status();
+        }
+    }
+}
+
+/// Called when a job starts.
+pub fn reset_cancel() {
+    CANCEL.store(false, Ordering::SeqCst);
+}
+
+fn check_cancel() -> Result<(), String> {
+    if CANCEL.load(Ordering::SeqCst) { Err(CANCELLED.into()) } else { Ok(()) }
+}
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Settings {
@@ -151,6 +185,10 @@ pub enum Msg {
     Watchlist(Vec<(String, String)>),
     Schedule(serde_json::Value),
     History(serde_json::Value),
+    /// The coin a batch is on, and its share of the whole batch (start..end, 0-1)
+    Coin { label: String, start: f32, end: f32 },
+    /// Several coins at a glance (from `overview`)
+    Overview(serde_json::Value),
     Done(Result<String, String>),
 }
 
@@ -161,6 +199,7 @@ pub struct Request {
 
 /// Run one engine command; stream its progress (stderr) and return its JSON (stdout).
 fn run(settings: &Settings, args: &[&str], tx: &Sender<Msg>) -> Result<serde_json::Value, String> {
+    check_cancel()?;
     let mut cmd = Command::new(&settings.python);
     // -X faulthandler: if Python itself crashes, it still prints where it was
     cmd.arg("-X").arg("faulthandler").arg("-m").arg("vtcf").arg("--json").args(args)
@@ -179,6 +218,7 @@ fn run(settings: &Settings, args: &[&str], tx: &Sender<Msg>) -> Result<serde_jso
     let mut child = cmd.spawn().map_err(|e| {
         format!("Could not start '{}': {e}. Check the Python command in Settings.", settings.python)
     })?;
+    CURRENT_PID.store(child.id(), Ordering::SeqCst);
     let stderr = child.stderr.take().expect("stderr piped");
     let tx2 = tx.clone();
     let err_thread = std::thread::spawn(move || {
@@ -206,7 +246,9 @@ fn run(settings: &Settings, args: &[&str], tx: &Sender<Msg>) -> Result<serde_jso
     let mut out = String::new();
     child.stdout.take().expect("stdout piped").read_to_string(&mut out).map_err(|e| e.to_string())?;
     let status = child.wait().map_err(|e| e.to_string())?;
+    CURRENT_PID.store(0, Ordering::SeqCst);
     let tail = err_thread.join().unwrap_or_default();
+    check_cancel()?;
     let json: Option<serde_json::Value> = out.lines().rev()
         .find(|l| l.trim_start().starts_with('{'))
         .and_then(|_| serde_json::from_str(out.trim()).ok());
@@ -239,15 +281,13 @@ fn run(settings: &Settings, args: &[&str], tx: &Sender<Msg>) -> Result<serde_jso
     }
 }
 
-fn send_verdict(settings: &Settings, req: &Request, target: &str, tx: &Sender<Msg>) -> Result<(), String> {
+/// Load a backtest verdict into the app; returns true when a backtest exists.
+fn send_verdict(settings: &Settings, req: &Request, target: &str, tx: &Sender<Msg>) -> Result<bool, String> {
     let v = run(settings, &["results", &req.symbol, "--interval", &req.interval, "--target", target], tx)?;
-    let verdict = if v.get("run_id").map_or(true, |x| x.is_null()) {
-        Verdict::default()
-    } else {
-        Verdict::from_json(&v)
-    };
+    let exists = !v.get("run_id").map_or(true, |x| x.is_null());
+    let verdict = if exists { Verdict::from_json(&v) } else { Verdict::default() };
     let _ = tx.send(Msg::Verdict { target: target.into(), verdict });
-    Ok(())
+    Ok(exists)
 }
 
 fn send_track(settings: &Settings, req: &Request, tx: &Sender<Msg>) -> Result<(), String> {
@@ -271,12 +311,17 @@ fn send_schedule(settings: &Settings, action: &str, tx: &Sender<Msg>) -> Result<
     Ok(())
 }
 
-/// Add or remove a coin from the watchlist the automatic runs use.
-pub fn set_watch(settings: Settings, req: Request, on: bool, tx: Sender<Msg>) {
+/// Add (or remove) several coins to the watchlist in one go.
+pub fn set_watch_many(settings: Settings, coins: Vec<String>, interval: String, on: bool, tx: Sender<Msg>) {
     let action = if on { "add" } else { "remove" };
-    let r = send_watchlist(&settings, &["watch", action, &req.symbol, "--interval", &req.interval], &tx)
-        .map(|_| if on { format!("{} {} added to the automatic runs", req.symbol, req.interval) }
-                 else { format!("{} {} removed from the automatic runs", req.symbol, req.interval) });
+    let r = (|| {
+        for c in &coins {
+            send_watchlist(&settings, &["watch", action, c, "--interval", &interval], &tx)?;
+        }
+        let list = coins.join(", ");
+        Ok(if on { format!("Now watching {list} ({interval}): the automatic updates will keep them current") }
+           else { format!("Stopped watching {list} ({interval})") })
+    })();
     let _ = tx.send(Msg::Done(r));
 }
 
@@ -292,35 +337,174 @@ fn step(tx: &Sender<Msg>, label: &str, start: f32, end: f32) {
     let _ = tx.send(Msg::Step { label: label.to_string(), start, end });
 }
 
-/// Update the data, forecast from the latest candle, and load the backtest verdicts.
-pub fn analyze(settings: Settings, req: Request, tx: Sender<Msg>) {
-    let result = (|| {
-        step(&tx, "Downloading candles", 0.0, 0.3);
+/// Which backtests Analyze runs along the way.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Backtests {
+    /// none: a plain Analyze
+    Skip,
+    /// only the ones this coin has never had (a first look at a new coin)
+    Missing,
+    /// re-run both (Full analysis)
+    All,
+}
+
+fn forecast_now(settings: &Settings, req: &Request, tx: &Sender<Msg>) -> Result<(), String> {
+    let v = run(settings, &["forecast", &req.symbol, "--interval", &req.interval, "--device", &settings.device], tx)?;
+    let fc: Forecast = serde_json::from_value(v).map_err(|e| format!("Unexpected forecast: {e}"))?;
+    let _ = tx.send(Msg::Forecast(Box::new(fc)));
+    Ok(())
+}
+
+/// Update the data and forecast from the latest candle; for a coin that has
+/// never been backtested (or for Full analysis) also run the move-size and
+/// direction backtests, then forecast again with the models they chose.
+pub fn analyze(settings: Settings, req: Request, backtests: Backtests, tx: Sender<Msg>) {
+    let result = analyze_one(&settings, &req, backtests, &tx);
+    let result = match result {
+        Err(e) if e == CANCELLED => Err("Cancelled. Anything that finished before Cancel is kept.".into()),
+        r => r,
+    };
+    let _ = tx.send(Msg::Done(result));
+}
+
+/// The steps of Analyze for one coin; progress spans are shares of that coin's work.
+fn analyze_one(settings: &Settings, req: &Request, backtests: Backtests, tx: &Sender<Msg>) -> Result<String, String> {
+    let (settings, req, tx) = (settings.clone(), Request { symbol: req.symbol.clone(), interval: req.interval.clone() },
+                               tx.clone());
+    (|| {
+        // what is there already decides the plan (and how the progress bar is shared out)
+        step(&tx, "Checking what is already done", 0.0, 0.01);
+        let have_vol = send_verdict(&settings, &req, "volatility", &tx)?;
+        let have_dir = send_verdict(&settings, &req, "return", &tx)?;
+        let run_vol = backtests == Backtests::All || (backtests == Backtests::Missing && !have_vol);
+        let run_dir = backtests == Backtests::All || (backtests == Backtests::Missing && !have_dir);
+        let new_coin = !have_vol && !have_dir;
+
+        // share of the bar per step, roughly by how long each takes
+        let mut plan: Vec<(&str, f32)> = vec![("download", if new_coin { 3.0 } else { 0.5 }), ("forecast", 1.0)];
+        if run_vol { plan.push(("vol", 8.0)); }
+        if run_dir { plan.push(("dir", 8.0)); }
+        if run_vol || run_dir { plan.push(("refresh", 1.0)); }
+        plan.push(("finish", 0.3));
+        let total: f32 = plan.iter().map(|p| p.1).sum();
+        let mut at = 0.01_f32;
+        let mut span = |name: &str| {
+            let w = plan.iter().find(|p| p.0 == name).map_or(0.0, |p| p.1) / total * 0.99;
+            let s = (at, at + w);
+            at += w;
+            s
+        };
+        let steps_n = 2 + run_vol as usize + run_dir as usize + (run_vol || run_dir) as usize;
+        let mut k = 0;
+        let mut label = |text: &str| { k += 1; format!("Step {k} of {steps_n}: {text}") };
+
+        let (a, b) = span("download");
+        step(&tx, &label("downloading candles"), a, b);
         let _ = tx.send(Msg::Progress(format!("Downloading new {} candles for {}...", req.interval, req.symbol)));
         let mut note = String::new();
         if let Err(e) = run(&settings, &["fetch", &req.symbol, "--interval", &req.interval], &tx) {
             // an unknown symbol stops here; a network problem falls back to the stored candles
-            if e.contains("no trading pair") {
+            if e.contains("no trading pair") || e == CANCELLED {
                 return Err(e);
             }
             note = " (could not reach Coinbase - using stored candles)".into();
             let _ = tx.send(Msg::Progress(format!("Could not update candles: {e}")));
         }
-        let _ = tx.send(Msg::Progress("Training and forecasting...".into()));
-        step(&tx, "Training and forecasting", 0.3, 0.9);
-        let v = run(&settings, &["forecast", &req.symbol, "--interval", &req.interval, "--device",
-                                 &settings.device], &tx)?;
-        let fc: Forecast = serde_json::from_value(v).map_err(|e| format!("Unexpected forecast: {e}"))?;
-        let _ = tx.send(Msg::Forecast(Box::new(fc)));
-        step(&tx, "Loading backtest verdicts", 0.9, 0.96);
-        send_verdict(&settings, &req, "volatility", &tx)?;
-        send_verdict(&settings, &req, "return", &tx)?;
-        step(&tx, "Loading the track record", 0.96, 1.0);
+
+        let (a, b) = span("forecast");
+        step(&tx, &label("forecasting"), a, b);
+        forecast_now(&settings, &req, &tx)?;
+
+        let mut ran = Vec::new();
+        for (target, wanted, key, what) in [("volatility", run_vol, "vol", "move-size backtest"),
+                                            ("return", run_dir, "dir", "direction backtest")] {
+            if !wanted {
+                continue;
+            }
+            let (a, b) = span(key);
+            step(&tx, &label(&format!("{what} (a few minutes)")), a, b);
+            let _ = tx.send(Msg::Progress(format!("Running the {what} for {} {}...", req.symbol, req.interval)));
+            run(&settings, &["backtest", &req.symbol, "--interval", &req.interval, "--target", target,
+                             "--device", &settings.device], &tx)?;
+            send_verdict(&settings, &req, target, &tx)?;
+            ran.push(what);
+        }
+        if !ran.is_empty() {
+            let (a, b) = span("refresh");
+            step(&tx, &label("forecasting with the chosen models"), a, b);
+            forecast_now(&settings, &req, &tx)?;
+        }
+
+        let (a, b) = span("finish");
+        step(&tx, "Loading the track record", a, b);
         send_track(&settings, &req, &tx)?;
         let _ = send_watchlist(&settings, &["watch", "list"], &tx);
         let _ = send_schedule(&settings, "status", &tx);
-        Ok(format!("Forecast updated{note}"))
+        Ok(if ran.is_empty() {
+            format!("Forecast updated{note}")
+        } else {
+            format!("Done: forecast, {} and an updated forecast with the chosen models{note}", ran.join(" and "))
+        })
+    })()
+}
+
+/// Rough minutes a coin needs, from its overview row - used to share out the batch's progress bar.
+fn coin_weight(row: &serde_json::Value, backtests: Backtests) -> f32 {
+    let candles = row.get("candles").and_then(|x| x.as_u64()).unwrap_or(0);
+    let has = |t: &str| row.get("backtests").and_then(|b| b.get(t)).map_or(false, |v| !v.is_null());
+    let n_bt = match backtests {
+        Backtests::Skip => 0,
+        Backtests::All => 2,
+        Backtests::Missing => (!has("volatility")) as u32 + (!has("return")) as u32,
+    };
+    0.5 + if candles == 0 { 3.0 } else { 0.0 } + 4.0 * n_bt as f32
+}
+
+/// Several coins at a glance.
+pub fn overview(settings: &Settings, coins: &[String], interval: &str, tx: &Sender<Msg>) -> Result<serde_json::Value, String> {
+    let list = coins.join(",");
+    let v = run(settings, &["overview", "--coins", &list, "--interval", interval], tx)?;
+    let _ = tx.send(Msg::Overview(v.clone()));
+    Ok(v)
+}
+
+/// Analyze up to four coins one after the other, each doing only what it needs.
+pub fn analyze_many(settings: Settings, coins: Vec<String>, interval: String, backtests: Backtests, tx: Sender<Msg>) {
+    let result = (|| {
+        let ov = overview(&settings, &coins, &interval, &tx)?;
+        let rows: Vec<serde_json::Value> = ov.get("coins").and_then(|c| c.as_array()).cloned().unwrap_or_default();
+        let weights: Vec<f32> = coins.iter().enumerate()
+            .map(|(i, _)| rows.get(i).map_or(1.0, |r| coin_weight(r, backtests))).collect();
+        let total: f32 = weights.iter().sum::<f32>().max(0.001);
+        let (mut at, mut done, mut failed) = (0.0_f32, Vec::new(), Vec::new());
+        for (i, coin) in coins.iter().enumerate() {
+            let w = weights[i] / total;
+            let _ = tx.send(Msg::Coin { label: format!("Coin {} of {}: {coin}", i + 1, coins.len()),
+                                        start: at, end: at + w });
+            at += w;
+            let req = Request { symbol: coin.clone(), interval: interval.clone() };
+            match analyze_one(&settings, &req, backtests, &tx) {
+                Ok(_) => done.push(coin.clone()),
+                Err(e) if e == CANCELLED => return Err(e),
+                Err(e) => {
+                    let _ = tx.send(Msg::Progress(format!("{coin}: {e}")));
+                    failed.push(format!("{coin} ({})", e.lines().next().unwrap_or("")));
+                }
+            }
+        }
+        let _ = overview(&settings, &coins, &interval, &tx);
+        if failed.is_empty() {
+            Ok(format!("All done: {}", done.join(", ")))
+        } else if done.is_empty() {
+            Err(format!("Nothing finished: {}", failed.join("; ")))
+        } else {
+            Ok(format!("Done: {}. Problems: {}", done.join(", "), failed.join("; ")))
+        }
     })();
+    let result = match result {
+        Err(e) if e == CANCELLED => Err("Cancelled. Anything that finished before Cancel is kept.".into()),
+        r => r,
+    };
     let _ = tx.send(Msg::Done(result));
 }
 
@@ -354,6 +538,23 @@ pub fn load_saved(settings: Settings, req: Request, at: Option<i64>, tx: Sender<
     let _ = tx.send(Msg::Done(result));
 }
 
+/// Several coins at a glance, quickly, beside any job (for the plan line and coin table).
+pub fn overview_quick(settings: &Settings, coins: &[String], interval: &str) -> Option<serde_json::Value> {
+    let list = coins.join(",");
+    let mut cmd = Command::new(&settings.python);
+    cmd.args(["-m", "vtcf", "--json", "overview", "--coins", &list, "--interval", interval])
+        .current_dir(&settings.engine_dir)
+        .env("PYTHONIOENCODING", "utf-8")
+        .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000);
+    }
+    let out = cmd.output().ok()?;
+    serde_json::from_slice(&out.stdout).ok()
+}
+
 /// List past analyses and backtests.
 pub fn history(settings: Settings, tx: Sender<Msg>) {
     let result = run(&settings, &["history"], &tx).map(|v| {
@@ -370,13 +571,19 @@ pub fn backtest(settings: Settings, req: Request, target: String, tx: Sender<Msg
                                               req.interval)));
         step(&tx, "Downloading candles", 0.0, 0.05);
         run(&settings, &["fetch", &req.symbol, "--interval", &req.interval], &tx)?;
-        step(&tx, "Backtesting", 0.05, 0.97);
+        step(&tx, "Backtesting", 0.05, 0.96);
         run(&settings, &["backtest", &req.symbol, "--interval", &req.interval, "--target", &target,
                          "--device", &settings.device], &tx)?;
-        step(&tx, "Loading the verdict", 0.97, 1.0);
+        step(&tx, "Loading the verdict", 0.96, 0.97);
         send_verdict(&settings, &req, &target, &tx)?;
-        Ok(format!("{target} backtest finished; press Analyze to use its chosen models"))
+        step(&tx, "Forecasting with the chosen models", 0.97, 1.0);
+        forecast_now(&settings, &req, &tx)?;
+        Ok(format!("{target} backtest finished; the forecast now uses the models it chose"))
     })();
+    let result = match result {
+        Err(e) if e == CANCELLED => Err("Cancelled. Anything that finished before Cancel is kept.".into()),
+        r => r,
+    };
     let _ = tx.send(Msg::Done(result));
 }
 

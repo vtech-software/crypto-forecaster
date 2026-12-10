@@ -255,6 +255,120 @@ def cmd_track(args) -> int:
     return 0
 
 
+def cmd_status(args) -> int:
+    """What is already done for a coin (fast: no pandas, no network). Used by the app's plan line."""
+    from .coinbase import product_id
+    conn = db.connect(args.db)
+    pid = product_id(args.symbol)
+    first, last, n = db.bounds(conn, pid, args.interval)
+    backtests = {"volatility": None, "return": None}
+    try:
+        rows = conn.execute("SELECT id, created_utc, config FROM backtest_runs WHERE symbol=? AND interval=? "
+                            "AND seconds IS NOT NULL ORDER BY id DESC", (pid, args.interval)).fetchall()
+    except Exception:
+        rows = []
+    for run_id, created, cfg in rows:
+        target = json.loads(cfg).get("target", "return")
+        if target in backtests and backtests[target] is None:
+            backtests[target] = {"run_id": run_id, "created_utc": created}
+    try:
+        saved = conn.execute("SELECT MAX(made_utc) FROM analyses WHERE symbol=? AND interval=?",
+                             (pid, args.interval)).fetchone()[0]
+    except Exception:
+        saved = None
+    out = {"ok": True, "symbol": pid, "interval": args.interval, "candles": n,
+           "first": db_time(first), "last": db_time(last), "backtests": backtests, "saved_analysis": saved}
+    if args.json:
+        print(json.dumps(out))
+    else:
+        print(f"{pid} {args.interval}: {n:,} candles ({out['first']} to {out['last']})")
+        for t, b in backtests.items():
+            print(f"  {t} backtest: " + (f"#{b['run_id']} {b['created_utc']}" if b else "none"))
+        print(f"  saved analysis: {saved or 'none'}")
+    return 0
+
+
+def coin_overview(conn, symbol: str, interval: str) -> dict:
+    """One coin at a glance, for the app's coin table and plan line (no pandas, no network)."""
+    from .coinbase import product_id
+    pid = product_id(symbol)
+    first, last, n = db.bounds(conn, pid, interval)
+    row = {"input": symbol, "symbol": pid, "interval": interval, "candles": n, "last": db_time(last),
+           "backtests": {"volatility": None, "return": None}, "direction": "not tested",
+           "move_size_model_proven": False, "analysis": None}
+    try:
+        runs = conn.execute("SELECT id, created_utc, config FROM backtest_runs WHERE symbol=? AND interval=? "
+                            "AND seconds IS NOT NULL ORDER BY id DESC", (pid, interval)).fetchall()
+    except Exception:
+        runs = []
+    for run_id, created, cfg in runs:
+        t = json.loads(cfg).get("target", "return")
+        if t in row["backtests"] and row["backtests"][t] is None:
+            row["backtests"][t] = {"run_id": run_id, "created_utc": created}
+    try:
+        sel = conn.execute("SELECT target, model FROM selected_models WHERE symbol=? AND interval=?",
+                           (pid, interval)).fetchall()
+    except Exception:
+        sel = []
+    dir_models = [m for t, m in sel if t == "return"]
+    if dir_models:
+        row["direction"] = "edge found" if any(m != "naive" for m in dir_models) else "no edge"
+    elif row["backtests"]["return"]:
+        row["direction"] = "tested"          # verdict not loaded yet; the next Analyze records it
+    row["move_size_model_proven"] = any(t == "volatility" and m != "naive" for t, m in sel)
+    try:
+        a = conn.execute("SELECT made_utc, data FROM analyses WHERE symbol=? AND interval=? "
+                         "ORDER BY candle_ts DESC LIMIT 1", (pid, interval)).fetchone()
+    except Exception:
+        a = None
+    if a:
+        fc = json.loads(a[1])
+        vols = fc.get("volatility") or []
+        lv = max(vols, key=lambda v: v["horizon"]) if vols else {}
+        row["analysis"] = {"made_utc": a[0], "last_candle": fc.get("last_candle"), "last_close": fc.get("last_close"),
+                           "gauge": lv.get("gauge"), "move_pct": lv.get("move_pct"), "hours": lv.get("hours"),
+                           "headline": (fc.get("plain") or {}).get("headline", ""),
+                           "history": _trim(fc.get("history") or [], 120),
+                           "ranges": [[v.get("hours"), v.get("low"), v.get("high")] for v in
+                                      sorted(vols, key=lambda v: v["horizon"]) if v.get("low") is not None]}
+    return row
+
+
+def _trim(points: list, n: int) -> list:
+    """Every k-th point so a mini chart gets about n points, always keeping the newest one."""
+    if len(points) <= n:
+        return points
+    step = len(points) / n
+    out = [points[int(i * step)] for i in range(n)]
+    if out[-1] != points[-1]:
+        out[-1] = points[-1]
+    return out
+
+
+def cmd_overview(args) -> int:
+    conn = db.connect(args.db)
+    coins = [c.strip() for c in args.coins.split(",") if c.strip()]
+    rows = []
+    for c in coins:
+        try:
+            rows.append(coin_overview(conn, c, args.interval))
+        except ValueError as e:
+            rows.append({"input": c, "error": str(e)})
+    if args.json:
+        print(json.dumps({"ok": True, "coins": rows}))
+    else:
+        for r in rows:
+            if "error" in r:
+                print(f"{r['input']}: {r['error']}")
+                continue
+            a = r["analysis"] or {}
+            done = [t for t, b in r["backtests"].items() if b]
+            print(f"{r['symbol']:<10} {r['interval']}  {r['candles']:>7,} candles  backtests: "
+                  f"{', '.join(done) or 'none'}  direction: {r['direction']}  "
+                  f"{a.get('gauge') or ''} {('+/-%.1f%%' % a['move_pct']) if a.get('move_pct') else ''}")
+    return 0
+
+
 def cmd_history(args) -> int:
     from . import track
     conn = db.connect(args.db)
@@ -486,6 +600,16 @@ def build_parser() -> argparse.ArgumentParser:
     fc.add_argument("--fee-pct", type=float, default=0.60, help="paper account: fee per buy or sell, %%")
     fc.add_argument("--slippage-pct", type=float, default=0.02, help="paper account: slippage, %%")
     fc.set_defaults(func=cmd_forecast)
+
+    st = sub.add_parser("status", help="what is already done for a coin")
+    common(st)
+    st.set_defaults(func=cmd_status)
+
+    ov = sub.add_parser("overview", help="several coins at a glance")
+    ov.add_argument("--coins", required=True, help="comma list, e.g. BTC,XRP,ETH")
+    ov.add_argument("--interval", default="1h", choices=list(config.INTERVALS))
+    ov.add_argument("--json", action="store_true", default=argparse.SUPPRESS)
+    ov.set_defaults(func=cmd_overview)
 
     hi = sub.add_parser("history", help="past analyses and backtests")
     hi.add_argument("symbol", nargs="?")

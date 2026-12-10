@@ -192,8 +192,9 @@ def save_selection(conn: sqlite3.Connection, ev: dict) -> None:
 def latest_run_id(conn: sqlite3.Connection, symbol: str, interval: str,
                   target: str | None = None) -> int | None:
     try:
+        # only finished runs: a cancelled or crashed backtest leaves a partial one behind
         rows = conn.execute("SELECT id, config FROM backtest_runs WHERE symbol=? AND interval=? "
-                            "ORDER BY id DESC", (symbol, interval)).fetchall()
+                            "AND seconds IS NOT NULL ORDER BY id DESC", (symbol, interval)).fetchall()
     except sqlite3.OperationalError:
         return None
     for run_id, cfg in rows:

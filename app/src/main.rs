@@ -38,11 +38,18 @@ struct Saved {
     symbol: String,
     interval: String,
     dark: bool,
+    /// Analyze runs both backtests for a coin that has never had them
+    auto_backtest: bool,
+    /// up to four coins analyzed together
+    coins: [String; 4],
+    /// "Your coins" shows one percent chart instead of the 2x2 grid
+    compare: bool,
 }
 
 impl Default for Saved {
     fn default() -> Self {
-        Self { settings: Settings::default(), symbol: "BTC".into(), interval: "1h".into(), dark: true }
+        Self { settings: Settings::default(), symbol: "BTC".into(), interval: "1h".into(), dark: true,
+               auto_backtest: true, coins: ["BTC".into(), String::new(), String::new(), String::new()], compare: false }
     }
 }
 
@@ -66,6 +73,11 @@ struct App {
     show_history: bool,
     history: Option<serde_json::Value>,
     history_filter: String,
+    /// what is already done for the coin in the Coin box, for the plan line
+    coin_status: Option<serde_json::Value>,
+    status_key: (String, String),
+    status_changed: Option<std::time::Instant>,
+    status_rx: Option<Receiver<serde_json::Value>>,
 }
 
 /// Where the running job is, for the progress bar.
@@ -76,11 +88,18 @@ struct Progress {
     span: (f32, f32),
     step_frac: f32,
     detail: String,
+    /// in a batch: which coin, and its share of the batch
+    coin: String,
+    coin_span: Option<(f32, f32)>,
 }
 
 impl Progress {
     fn overall(&self) -> f32 {
-        (self.span.0 + (self.span.1 - self.span.0) * self.step_frac).clamp(0.0, 1.0)
+        let within = (self.span.0 + (self.span.1 - self.span.0) * self.step_frac).clamp(0.0, 1.0);
+        match self.coin_span {
+            Some((a, b)) => (a + (b - a) * within).clamp(0.0, 1.0),
+            None => within,
+        }
     }
 
     /// "about 2 min left", once there is enough to go on
@@ -104,6 +123,13 @@ impl App {
         let auto = !args.is_empty();
         if let Some(sym) = args.first() {
             saved.symbol = sym.to_uppercase();
+            if !saved.coins.iter().any(|c| c.trim().eq_ignore_ascii_case(sym)) {
+                if let Some(slot) = saved.coins.iter_mut().find(|c| c.trim().is_empty()) {
+                    *slot = sym.to_uppercase();
+                } else {
+                    saved.coins[3] = sym.to_uppercase();
+                }
+            }
         }
         if let Some(iv) = args.get(1).filter(|a| *a == "1h" || *a == "1d") {
             saved.interval = iv.clone();
@@ -129,6 +155,10 @@ impl App {
             show_history: false,
             history: None,
             history_filter: String::new(),
+            coin_status: None,
+            status_key: (String::new(), String::new()),
+            status_changed: Some(std::time::Instant::now()),
+            status_rx: None,
         }
     }
 
@@ -141,6 +171,7 @@ impl App {
             return;
         }
         let (tx, rx) = channel();
+        engine::reset_cancel();
         let settings = self.saved.settings.clone();
         std::thread::spawn(move || job(settings, tx));
         self.rx = Some(rx);
@@ -161,7 +192,69 @@ impl App {
             self.track = None;
             self.verdicts = [("volatility".into(), None), ("return".into(), None)];
         }
-        self.start(&format!("Analyzing {} {}", req.symbol, req.interval), move |s, tx| engine::analyze(s, req, tx));
+        let mode = if self.saved.auto_backtest { engine::Backtests::Missing } else { engine::Backtests::Skip };
+        self.start(&format!("Analyzing {} {}", req.symbol, req.interval), move |s, tx| engine::analyze(s, req, mode, tx));
+    }
+
+    /// The filled-in coin boxes, upper-case, without repeats.
+    fn coin_list(&self) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        for c in &self.saved.coins {
+            let c = c.trim().to_uppercase();
+            if !c.is_empty() && !out.contains(&c) {
+                out.push(c);
+            }
+        }
+        out
+    }
+
+    /// The coins in the boxes that are / are not on the watchlist for the current candle size.
+    fn watch_split(&self) -> (Vec<String>, Vec<String>) {
+        let iv = &self.saved.interval;
+        let list = self.watchlist.clone().unwrap_or_default();
+        let is_watched = |c: &str| {
+            let pid = if c.contains('-') { c.to_string() } else { format!("{c}-USD") };
+            list.iter().any(|(s, i)| s == &pid && i == iv)
+        };
+        self.coin_list().into_iter().partition(|c| is_watched(c))
+    }
+
+    fn watch_coins(&mut self, coins: Vec<String>, on: bool) {
+        if coins.is_empty() {
+            return;
+        }
+        let iv = self.saved.interval.clone();
+        let what = if on { "Adding to the watchlist" } else { "Removing from the watchlist" };
+        self.start(what, move |s, tx| engine::set_watch_many(s, coins, iv, on, tx));
+    }
+
+    /// Analyze every coin in the boxes, one after the other, each doing only what it needs
+    /// (or, with `full`, re-running both backtests for each).
+    fn analyze_all(&mut self, full: bool) {
+        let coins = self.coin_list();
+        if coins.is_empty() {
+            return;
+        }
+        if !coins.contains(&self.saved.symbol.trim().to_uppercase()) {
+            self.saved.symbol = coins[0].clone();
+        }
+        let iv = self.saved.interval.clone();
+        let mode = if full { engine::Backtests::All }
+                   else if self.saved.auto_backtest { engine::Backtests::Missing }
+                   else { engine::Backtests::Skip };
+        let what = if full { "Full analysis" } else { "Analyzing" };
+        self.start(&format!("{what} of {}", coins.join(", ")),
+                   move |s, tx| engine::analyze_many(s, coins, iv, mode, tx));
+    }
+
+    /// Open one coin's latest saved analysis (from the coin table).
+    fn view_coin(&mut self, coin: &str) {
+        self.saved.symbol = coin.split('-').next().unwrap_or(coin).to_string();
+        let req = self.request();
+        self.forecast = None;
+        self.track = None;
+        self.verdicts = [("volatility".into(), None), ("return".into(), None)];
+        self.start(&format!("Opening {}", req.symbol), move |s, tx| engine::load_saved(s, req, None, tx));
     }
 
     fn backtest(&mut self, target: &str) {
@@ -170,6 +263,159 @@ impl App {
         let label = if target == "volatility" { "move size" } else { "direction" };
         self.start(&format!("Backtesting {label} forecasts for {} {} (several minutes)", req.symbol, req.interval),
                    move |s, tx| engine::backtest(s, req, target, tx));
+    }
+
+    /// Keep the plan line and coin table in step with the coin boxes: ask the engine
+    /// shortly after the coins or candle size stop changing, and after each job.
+    fn poll_status(&mut self, ctx: &egui::Context) {
+        let coins = self.coin_list();
+        let key = (coins.join(","), self.saved.interval.clone());
+        if key != self.status_key {
+            self.status_key = key.clone();
+            self.status_changed = Some(std::time::Instant::now());
+        }
+        if let Some(rx) = &self.status_rx {
+            if let Ok(v) = rx.try_recv() {
+                self.coin_status = Some(v);
+                self.status_rx = None;
+            }
+        }
+        if let Some(t) = self.status_changed {
+            if t.elapsed().as_millis() >= 500 && self.status_rx.is_none() && self.busy.is_none() {
+                self.status_changed = None;
+                if coins.is_empty() {
+                    self.coin_status = None;
+                    return;
+                }
+                let (tx, rx) = channel();
+                let settings = self.saved.settings.clone();
+                let iv = key.1.clone();
+                std::thread::spawn(move || {
+                    if let Some(v) = engine::overview_quick(&settings, &coins, &iv) {
+                        let _ = tx.send(v);
+                    }
+                });
+                self.status_rx = Some(rx);
+            } else {
+                ctx.request_repaint_after(std::time::Duration::from_millis(200));
+            }
+        }
+        if self.status_rx.is_some() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(100));
+        }
+    }
+
+    fn overview_rows(&self) -> Vec<serde_json::Value> {
+        self.coin_status.as_ref().and_then(|v| v.get("coins")).and_then(|c| c.as_array()).cloned()
+            .unwrap_or_default()
+    }
+
+    /// One line under the toolbar: for each coin what is already done (greyed, ticked) or will run,
+    /// and how long Analyze all will take.
+    fn plan_line(&self, ui: &mut egui::Ui) {
+        let rows = self.overview_rows();
+        if rows.is_empty() || self.busy.is_some() {
+            return;
+        }
+        let weak = ui.visuals().weak_text_color();
+        let blue = Color32::from_rgb(37, 99, 235);
+        let auto = self.saved.auto_backtest;
+        let mut minutes = 0.0_f32;
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = 5.0;
+            ui.label(RichText::new("Analyze all will:").strong());
+            for (i, r) in rows.iter().enumerate() {
+                if i > 0 {
+                    ui.label(RichText::new("\u{b7}").color(weak));
+                }
+                let coin = r.get("symbol").and_then(|x| x.as_str())
+                    .or_else(|| r.get("input").and_then(|x| x.as_str())).unwrap_or("?");
+                let coin = coin.split('-').next().unwrap_or(coin).to_string();
+                if let Some(e) = r.get("error").and_then(|x| x.as_str()) {
+                    ui.label(RichText::new(format!("{coin}: {e}")).color(Color32::from_rgb(220, 38, 38)));
+                    continue;
+                }
+                let candles = r.get("candles").and_then(|x| x.as_u64()).unwrap_or(0);
+                let has = |t: &str| r.get("backtests").and_then(|b| b.get(t)).map_or(false, |v| !v.is_null());
+                let (vol, dir) = (has("volatility"), has("return"));
+                let mut todo: Vec<&str> = Vec::new();
+                if candles == 0 { todo.push("download history"); minutes += 3.0; }
+                todo.push("forecast");
+                minutes += 0.5;
+                if auto && !vol { todo.push("move-size backtest"); minutes += 4.0; }
+                if auto && !dir { todo.push("direction backtest"); minutes += 4.0; }
+                ui.label(RichText::new(format!("{coin}:")).strong());
+                if todo.len() == 1 {
+                    ui.label(RichText::new("\u{2714} backtests done \u{2192} forecast only").color(weak));
+                } else {
+                    let done: Vec<&str> = [(vol, "move-size"), (dir, "direction")].iter()
+                        .filter(|(h, _)| *h).map(|(_, n)| *n).collect();
+                    if !done.is_empty() {
+                        ui.label(RichText::new(format!("\u{2714} {}", done.join(", "))).color(weak));
+                    }
+                    ui.label(RichText::new(format!("\u{2192} {}", todo.join(", "))).color(blue));
+                }
+            }
+            let t = if minutes < 1.5 { "about a minute in all".to_string() }
+                    else { format!("about {:.0} minutes in all", minutes.ceil()) };
+            ui.label(RichText::new(format!("\u{2014} {t}")).strong());
+            if !auto {
+                ui.label(RichText::new("(automatic backtests are off in Settings)").color(weak));
+            }
+        });
+    }
+
+    /// The coins at a glance, with a button to open each one.
+    fn coin_table(&mut self, ui: &mut egui::Ui) {
+        let rows: Vec<(usize, serde_json::Value)> = self.overview_rows().into_iter().enumerate()
+            .filter(|(_, r)| r.get("error").is_none()).collect();
+        if rows.len() < 2 {
+            return;
+        }
+        let selected = self.saved.symbol.trim().to_uppercase();
+        let busy = self.busy.is_some();
+        let series: Vec<chart::CoinSeries> = rows.iter().map(|(i, r)| coin_series(*i, r)).collect();
+        let mut open: Option<String> = None;
+        egui::Frame::group(ui.style()).inner_margin(8.0).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Your coins").size(15.0).strong());
+                ui.add_space(12.0);
+                ui.selectable_value(&mut self.saved.compare, false, "Grid")
+                    .on_hover_text("Each coin on its own chart and price scale");
+                ui.selectable_value(&mut self.saved.compare, true, "Compare")
+                    .on_hover_text("All coins on one chart in percent, so their moves and ranges compare directly");
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.label(RichText::new(if self.saved.compare {
+                        "Each line starts at 0% on the first day. Wider range = bigger expected swing."
+                    } else {
+                        "Click a coin to open its full analysis below."
+                    }).small().weak());
+                });
+            });
+            ui.add_space(4.0);
+            if self.saved.compare {
+                chart::compare_chart(ui, &series, 260.0);
+                return;
+            }
+            let gap = 8.0;
+            let w = ((ui.available_width() - gap) / 2.0).floor();
+            for pair in rows.iter().zip(series.iter()).collect::<Vec<_>>().chunks(2) {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = gap;
+                    for ((_, r), s) in pair {
+                        if let Some(c) = coin_card(ui, r, s, w, s.coin == selected, busy) {
+                            open = Some(c);
+                        }
+                    }
+                });
+                ui.add_space(gap);
+            }
+        });
+        ui.add_space(8.0);
+        if let Some(c) = open {
+            self.view_coin(&c);
+        }
     }
 
     fn poll(&mut self, ctx: &egui::Context) {
@@ -182,6 +428,17 @@ impl App {
                     if self.log.len() > 400 {
                         self.log.remove(0);
                     }
+                }
+                Msg::Coin { label, start, end } => {
+                    self.progress.coin = label;
+                    self.progress.coin_span = Some((start, end));
+                    self.progress.span = (0.0, 0.0);
+                    self.progress.step_frac = 0.0;
+                    self.progress.step.clear();
+                    self.progress.detail.clear();
+                }
+                Msg::Overview(v) => {
+                    self.coin_status = Some(v);
                 }
                 Msg::Step { label, start, end } => {
                     self.progress.step = label;
@@ -207,6 +464,7 @@ impl App {
                 }
                 Msg::Done(result) => {
                     self.busy = None;
+                    self.status_changed = Some(std::time::Instant::now());   // a job may have added a backtest
                     match result {
                         Ok(text) => {
                             self.status = text;
@@ -234,20 +492,34 @@ impl App {
             ui.heading(RichText::new("V-tech").strong().color(Color32::from_rgb(37, 99, 235)));
             ui.heading("Crypto Forecaster");
             ui.add_space(16.0);
-            ui.label("Coin:");
-            let edit = ui.add(egui::TextEdit::singleline(&mut self.saved.symbol).desired_width(90.0)
-                .hint_text("BTC"));
+            ui.label("Coins:");
+            let mut enter = false;
+            for (i, hint) in ["BTC", "ETH", "XRP", "SOL"].iter().enumerate() {
+                let edit = ui.add(egui::TextEdit::singleline(&mut self.saved.coins[i]).desired_width(58.0)
+                    .hint_text(RichText::new(*hint).weak()));
+                enter |= edit.lost_focus() && ui.input(|inp| inp.key_pressed(egui::Key::Enter));
+            }
             egui::ComboBox::from_id_salt("interval")
-                .selected_text(if self.saved.interval == "1d" { "Daily candles" } else { "Hourly candles" })
+                .selected_text(if self.saved.interval == "1d" { "Daily" } else { "Hourly" })
                 .show_ui(ui, |ui| {
                     ui.selectable_value(&mut self.saved.interval, "1h".to_string(), "Hourly candles");
                     ui.selectable_value(&mut self.saved.interval, "1d".to_string(), "Daily candles");
                 });
-            let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-            if ui.add_enabled(self.busy.is_none(), egui::Button::new(RichText::new("Analyze").strong()))
+            if ui.add_enabled(self.busy.is_none(), egui::Button::new(RichText::new("Analyze all").strong()))
+                .on_hover_text("Each coin in turn, doing only what it needs: an update, plus the backtests a \
+                                coin has never had. The line below says what will run.")
                 .clicked() || enter
             {
-                self.analyze();
+                self.analyze_all(false);
+            }
+            if ui.add_enabled(self.busy.is_none(), egui::Button::new("Full analysis"))
+                .on_hover_text("Each coin in turn: update, then re-run both backtests (about 10 minutes per coin).")
+                .clicked()
+            {
+                self.analyze_all(true);
+            }
+            if self.busy.is_some() && ui.button("Cancel").on_hover_text("Stop the running job").clicked() {
+                engine::cancel();
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui.button("About").clicked() {
@@ -260,11 +532,7 @@ impl App {
                 if ui.button("Settings").clicked() {
                     self.show_settings = true;
                 }
-                let icon = if self.saved.dark { "Light mode" } else { "Dark mode" };
-                if ui.button(icon).clicked() {
-                    self.saved.dark = !self.saved.dark;
-                    ui.ctx().set_visuals(if self.saved.dark { egui::Visuals::dark() } else { egui::Visuals::light() });
-                }
+
             });
         });
     }
@@ -272,7 +540,14 @@ impl App {
     fn status_bar(&mut self, ui: &mut egui::Ui) {
         if self.busy.is_some() && self.progress.started.is_some() {
             let p = &self.progress;
-            let what = if p.detail.is_empty() { p.step.clone() } else { p.detail.clone() };
+            let mut what = match (p.step.is_empty(), p.detail.is_empty()) {
+                (false, false) => format!("{}  \u{b7}  {}", p.step, p.detail),
+                (false, true) => p.step.clone(),
+                _ => p.detail.clone(),
+            };
+            if !p.coin.is_empty() {
+                what = format!("{}  \u{b7}  {what}", p.coin);
+            }
             let mut text = format!("{:.0}%", p.overall() * 100.0);
             if !what.is_empty() {
                 text += &format!("  \u{b7}  {what}");
@@ -306,13 +581,14 @@ impl App {
     }
 
     fn main_view(&mut self, ui: &mut egui::Ui) {
+        self.coin_table(ui);
         let Some(fc) = self.forecast.clone() else {
             ui.add_space(60.0);
             ui.vertical_centered(|ui| {
                 ui.heading("How big will the next move be?");
                 ui.add_space(6.0);
-                ui.label("Type a Coinbase symbol such as BTC, ETH or SOL, choose hourly or daily candles,");
-                ui.label("and press Analyze. The first run for a coin downloads its full history (a few minutes).");
+                ui.label("Type up to four Coinbase symbols such as BTC, ETH, XRP or SOL in the boxes at the top,");
+                ui.label("choose hourly or daily candles, and press Analyze all. The line under the boxes says what will run.");
                 ui.add_space(10.0);
                 ui.label(RichText::new("Backtests showed that the size of moves can be forecast; their direction \
                                         could not.").weak());
@@ -361,6 +637,7 @@ impl App {
         let req = self.request();
         let pair = (fc.symbol.clone(), fc.interval.clone());
         let watched = self.watchlist.as_ref().map(|w| w.contains(&pair));
+        let (watched_now, unwatched) = self.watch_split();
         let sched_on = self.schedule.as_ref().map(|s| !s.get("hourly").map_or(true, |h| h.is_null()));
         let mut action: Option<(&str, bool)> = None;
         section(ui, "Live track record", |ui| {
@@ -421,14 +698,25 @@ impl App {
             ui.add_space(6.0);
             ui.horizontal_wrapped(|ui| {
                 let busy = self.busy.is_some();
-                match watched {
-                    Some(true) => if ui.add_enabled(!busy, egui::Button::new(format!("Stop watching {} {}", req.symbol, req.interval))).clicked() {
-                        action = Some(("watch", false));
-                    },
-                    Some(false) => if ui.add_enabled(!busy, egui::Button::new(format!("Watch {} {} automatically", req.symbol, req.interval))).clicked() {
-                        action = Some(("watch", true));
-                    },
-                    None => {}
+                if watched.is_some() {
+                    let iv_word = if req.interval == "1d" { "daily" } else { "hourly" };
+                    if !unwatched.is_empty() {
+                        let label = format!("Watch {} automatically ({iv_word})", unwatched.join(", "));
+                        if ui.add_enabled(!busy, egui::Button::new(RichText::new(label).strong()))
+                            .on_hover_text("Adds these coins to the watchlist, so the automatic updates forecast \
+                                            them every hour and re-run their backtests on Sundays.")
+                            .clicked()
+                        {
+                            action = Some(("watch", true));
+                        }
+                    }
+                    if !watched_now.is_empty() {
+                        let label = if unwatched.is_empty() { format!("Stop watching {}", watched_now.join(", ")) }
+                                    else { "Stop watching the others".to_string() };
+                        if ui.add_enabled(!busy, egui::Button::new(label)).clicked() {
+                            action = Some(("watch", false));
+                        }
+                    }
                 }
                 match sched_on {
                     Some(true) => if ui.add_enabled(!busy, egui::Button::new("Turn off automatic updates")).clicked() {
@@ -457,11 +745,7 @@ impl App {
             }
         });
         match action {
-            Some(("watch", on)) => {
-                let req = self.request();
-                self.start(if on { "Adding to watchlist" } else { "Removing from watchlist" },
-                           move |s, tx| engine::set_watch(s, req, on, tx));
-            }
+            Some(("watch", on)) => self.watch_coins(if on { unwatched } else { watched_now }, on),
             Some((_, on)) => self.start(if on { "Turning on automatic updates" } else { "Turning off automatic updates" },
                                         move |s, tx| engine::set_schedule(s, on, tx)),
             None => {}
@@ -470,8 +754,8 @@ impl App {
 
     /// Suggested next steps for the analysis on screen, with one-click buttons.
     fn next_steps_card(&mut self, ui: &mut egui::Ui, fc: &Forecast) {
-        let pair = (fc.symbol.clone(), fc.interval.clone());
-        let watched = self.watchlist.as_ref().map_or(false, |w| w.contains(&pair));
+        let (_, unwatched) = self.watch_split();
+        let watched = self.watchlist.is_some() && unwatched.is_empty();
         let sched_on = self.schedule.as_ref().map_or(false, |s| !s.get("hourly").map_or(true, |h| h.is_null()));
         let fresh_verdict = |target: &str| self.verdicts.iter().any(|(t, v)| t == target && v.as_ref()
             .map_or(false, |v| v.run_id.is_some() && recent(&v.created)));
@@ -497,8 +781,17 @@ impl App {
                     ui.label(RichText::new(format!("{}.", i + 1)).strong());
                     ui.vertical(|ui| {
                         ui.horizontal_wrapped(|ui| {
-                            ui.label(RichText::new(&st.title).strong());
-                            if let Some(b) = &st.button {
+                            let title = if st.action == "watch" && !unwatched.is_empty() {
+                                format!("Watch {} to keep {} up to date", unwatched.join(", "),
+                                        if unwatched.len() > 1 { "them" } else { "it" })
+                            } else {
+                                st.title.clone()
+                            };
+                            ui.label(RichText::new(title).strong());
+                            let multi = format!("Watch {}", unwatched.join(", "));
+                            let button = if st.action == "watch" && unwatched.len() > 1 { Some(&multi) }
+                                         else { st.button.as_ref() };
+                            if let Some(b) = button {
                                 if st.action != "none"
                                     && ui.add_enabled(!busy, egui::Button::new(RichText::new(b).strong()))
                                         .clicked()
@@ -519,8 +812,9 @@ impl App {
             Some("backtest_vol") => self.backtest("volatility"),
             Some("backtest_dir") => self.backtest("return"),
             Some("watch") => {
-                let req = self.request();
-                self.start("Adding to watchlist", move |s, tx| engine::set_watch(s, req, true, tx));
+                let (_, unwatched) = self.watch_split();
+                let coins = if unwatched.is_empty() { vec![self.request().symbol] } else { unwatched };
+                self.watch_coins(coins, true);
             }
             Some("schedule_on") => self.start("Turning on automatic updates", |s, tx| engine::set_schedule(s, true, tx)),
             Some("daily") | Some("hourly") => {
@@ -551,7 +845,9 @@ impl App {
                                     let _ = open::that(path);
                                 }
                             }
-                            if ui.add_enabled(self.busy.is_none(), egui::Button::new("Run backtest")).clicked() {
+                            let done = verdict.as_ref().map_or(false, |v| v.run_id.is_some());
+                            let label = if done { "Re-run backtest" } else { "Run backtest" };
+                            if ui.add_enabled(self.busy.is_none(), egui::Button::new(label)).clicked() {
                                 run = Some(target.clone());
                             }
                         });
@@ -603,6 +899,15 @@ impl App {
                 ui.end_row();
                 ui.label("Engine folder");
                 ui.add(egui::TextEdit::singleline(&mut self.saved.settings.engine_dir).desired_width(380.0));
+                ui.end_row();
+                ui.label("Appearance");
+                if ui.checkbox(&mut self.saved.dark, "Dark mode").changed() {
+                    ui.ctx().set_visuals(if self.saved.dark { egui::Visuals::dark() } else { egui::Visuals::light() });
+                }
+                ui.end_row();
+                ui.label("First look at a coin");
+                ui.checkbox(&mut self.saved.auto_backtest,
+                            "Analyze also runs the move-size and direction backtests when a coin has none yet");
                 ui.end_row();
                 ui.label("Deep models train on");
                 egui::ComboBox::from_id_salt("device").selected_text(match self.saved.settings.device.as_str() {
@@ -759,6 +1064,7 @@ impl App {
 impl eframe::App for App {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.poll(ctx);
+        self.poll_status(ctx);
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
@@ -766,6 +1072,8 @@ impl eframe::App for App {
         egui::Panel::top("top").show(ui, |ui| {
             ui.add_space(4.0);
             self.top_bar(ui);
+            ui.add_space(2.0);
+            self.plan_line(ui);
             ui.add_space(4.0);
         });
         egui::Panel::bottom("status").show(ui, |ui| {
@@ -844,6 +1152,79 @@ fn horizon_label(hours: f64) -> String {
         let h = hours.round() as u32;
         format!("Next {h} hour{}", if h == 1 { "" } else { "s" })
     }
+}
+
+/// A coin's chart data from its overview row; the color follows its box at the top (1st box blue, ...).
+fn coin_series(index: usize, r: &serde_json::Value) -> chart::CoinSeries {
+    let sym = r.get("symbol").and_then(|x| x.as_str()).unwrap_or("");
+    let a = r.get("analysis").filter(|x| !x.is_null());
+    let arr = |k: &str| a.and_then(|a| a.get(k)).and_then(|x| x.as_array()).cloned().unwrap_or_default();
+    let num = |v: &serde_json::Value, i: usize| v.get(i).and_then(|x| x.as_f64());
+    chart::CoinSeries {
+        coin: sym.split('-').next().unwrap_or(sym).to_string(),
+        color: chart::COIN_COLORS[index % 4],
+        history: arr("history").iter().filter_map(|p| Some((num(p, 0)? as i64, num(p, 1)?))).collect(),
+        ranges: arr("ranges").iter().filter_map(|p| Some((num(p, 0)?, num(p, 1)?, num(p, 2)?))).collect(),
+    }
+}
+
+/// One card of the 2x2 grid. Returns the coin when the card is clicked.
+fn coin_card(ui: &mut egui::Ui, r: &serde_json::Value, s: &chart::CoinSeries, width: f32,
+             showing: bool, busy: bool) -> Option<String> {
+    let a = r.get("analysis").filter(|x| !x.is_null());
+    let f = |k: &str| a.and_then(|a| a.get(k)).and_then(|x| x.as_f64());
+    let st = |k: &str| a.and_then(|a| a.get(k)).and_then(|x| x.as_str()).unwrap_or("").to_string();
+    let gauge = st("gauge");
+    let border = if gauge.is_empty() { ui.visuals().widgets.noninteractive.bg_stroke.color } else { gauge_color(&gauge) };
+    let mut clicked = false;
+    let frame = egui::Frame::NONE
+        .fill(ui.visuals().extreme_bg_color)
+        .stroke(egui::Stroke::new(if showing { 2.5 } else { 1.5 }, border))
+        .corner_radius(8.0)
+        .inner_margin(8.0);
+    let resp = frame.show(ui, |ui| ui.vertical(|ui| {
+        ui.set_width(width - 16.0);
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(&s.coin).size(16.0).strong().color(s.color));
+            ui.label(RichText::new(f("last_close").map(chart::fmt_price).unwrap_or_else(|| "\u{2013}".into())).size(15.0));
+            if showing {
+                ui.label(RichText::new("showing below").small().weak());
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if !gauge.is_empty() {
+                    ui.label(RichText::new(&gauge).color(gauge_color(&gauge)).strong());
+                }
+            });
+        });
+        if chart::mini_chart(ui, s, egui::Vec2::new(width - 16.0, 120.0)).clicked() {
+            clicked = true;
+        }
+        ui.horizontal(|ui| {
+            match (f("move_pct"), f("hours")) {
+                (Some(m), Some(h)) => ui.label(RichText::new(format!("\u{b1}{m:.1}% {}", horizon_label(h).to_lowercase()))
+                    .color(Color32::from_rgb(234, 88, 12))),
+                _ => ui.label(RichText::new("not analyzed yet").weak()),
+            };
+            let d = r.get("direction").and_then(|x| x.as_str()).unwrap_or("");
+            ui.label(match d {
+                "edge found" => RichText::new("\u{b7} direction: edge found").color(Color32::from_rgb(22, 163, 74)),
+                "no edge" => RichText::new("\u{b7} direction: coin flip").weak(),
+                other => RichText::new(format!("\u{b7} direction: {other}")).weak(),
+            });
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let made = st("made_utc");
+                if !made.is_empty() {
+                    ui.label(RichText::new(made.replace('T', " ").trim_end_matches('Z').to_string()).small().weak());
+                }
+            });
+        });
+    }));
+    let can = a.is_some() && !busy && !showing;
+    let card = ui.interact(resp.response.rect, ui.make_persistent_id(("coin card", &s.coin)), egui::Sense::click());
+    if can && card.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    (can && (clicked || card.clicked())).then(|| s.coin.clone())
 }
 
 fn gauge_color(label: &str) -> Color32 {

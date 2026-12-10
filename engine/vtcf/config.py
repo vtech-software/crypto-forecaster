@@ -19,6 +19,9 @@ PROJECT_ROOT = Path(__file__).resolve().parents[3]
 DATA_DIR = Path(os.environ.get("VTCF_DATA_DIR", PROJECT_ROOT / "data"))
 DB_PATH = DATA_DIR / "forecaster.db"
 
+# Every spreadsheet the project creates goes here (C:\temp\crypto-forecaster\Spreadsheets).
+SPREADSHEETS_DIR = Path(os.environ.get("VTCF_SPREADSHEETS_DIR", PROJECT_ROOT / "Spreadsheets"))
+
 DEFAULT_QUOTE = "USD"
 DEFAULT_INTERVAL = "1h"
 
