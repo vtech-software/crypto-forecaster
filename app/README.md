@@ -17,6 +17,11 @@ The program is `target\release\VtechCryptoForecaster.exe`. It finds the engine
 by looking upward for `engine\vtcf`, so it works from where it is built; if you
 move it, set the engine folder in Settings.
 
+The V-tech Software logo lives in `assets`: `app.ico` is embedded into the .exe
+by `build.rs` (Explorer, shortcuts, pinned taskbar), `app_icon.png` is the
+window and taskbar icon, `logo.png` is shown in the About box and `mark.png`
+(V + arrow only) in the toolbar. They come from the V-tech `brand` folder.
+
 ## Use
 
 - Type up to four Coinbase symbols (BTC, ETH, XRP, XLM ... or a full pair

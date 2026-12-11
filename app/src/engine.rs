@@ -58,20 +58,24 @@ impl Default for Settings {
     }
 }
 
-/// Look upwards from the program for `engine/vtcf`, else use the usual folder.
-pub fn find_engine_dir() -> String {
-    if let Ok(exe) = std::env::current_exe() {
-        let mut dir = exe.parent().map(Path::to_path_buf);
-        while let Some(d) = dir {
-            for cand in [d.join("engine"), d.join("Source-Code").join("engine")] {
-                if cand.join("vtcf").join("__main__.py").exists() {
-                    return cand.to_string_lossy().into_owned();
-                }
+/// The engine in the same project as this program: looks upwards from the .exe for `engine/vtcf`.
+pub fn engine_near_exe() -> Option<String> {
+    let exe = std::env::current_exe().ok()?;
+    let mut dir = exe.parent().map(Path::to_path_buf);
+    while let Some(d) = dir {
+        for cand in [d.join("engine"), d.join("Source-Code").join("engine")] {
+            if cand.join("vtcf").join("__main__.py").exists() {
+                return Some(cand.to_string_lossy().into_owned());
             }
-            dir = d.parent().map(Path::to_path_buf);
         }
+        dir = d.parent().map(Path::to_path_buf);
     }
-    r"C:\temp\crypto-forecaster\Source-Code\engine".into()
+    None
+}
+
+/// The engine next to the program, else the usual folder.
+pub fn find_engine_dir() -> String {
+    engine_near_exe().unwrap_or_else(|| r"C:\vtech-software\apps\crypto-forecaster\Source-Code\engine".into())
 }
 
 // ------------------------------------------------------------------ results

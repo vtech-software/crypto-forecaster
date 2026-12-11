@@ -16,6 +16,11 @@ use serde::{Deserialize, Serialize};
 use std::sync::mpsc::{channel, Receiver};
 
 const APP_NAME: &str = "V-tech Crypto Forecaster";
+/// V-tech Software logo (from the brand folder): full logo for the window, taskbar and About box,
+/// the V + arrow mark for the small toolbar spot where the lettering can't be read.
+const APP_ICON_PNG: &[u8] = include_bytes!("../assets/app_icon.png");
+const LOGO_PNG: &[u8] = include_bytes!("../assets/logo.png");
+const MARK_PNG: &[u8] = include_bytes!("../assets/mark.png");
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 const COPYRIGHT: &str = "\u{a9} 2026 V-tech Software LLC. All rights reserved.";
 const WEBSITE: &str = "https://vtech-software.github.io";
@@ -24,6 +29,8 @@ fn main() -> eframe::Result<()> {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title(APP_NAME)
+            .with_icon(std::sync::Arc::new(
+                eframe::icon_data::from_png_bytes(APP_ICON_PNG).unwrap_or_default()))
             .with_inner_size([1100.0, 820.0])
             .with_min_inner_size([760.0, 560.0]),
         ..Default::default()
@@ -64,6 +71,8 @@ struct App {
     log: Vec<String>,
     show_settings: bool,
     show_about: bool,
+    logo: Option<egui::TextureHandle>,
+    mark: Option<egui::TextureHandle>,
     first_frame: bool,
     auto_analyze: bool,
     track: Option<serde_json::Value>,
@@ -118,6 +127,11 @@ impl Progress {
 impl App {
     fn new(cc: &eframe::CreationContext<'_>) -> Self {
         let mut saved: Saved = cc.storage.and_then(|s| eframe::get_value(s, eframe::APP_KEY)).unwrap_or_default();
+        // a program built inside the project always uses that project's engine, so a moved
+        // project folder never keeps using the old copy remembered in Settings
+        if let Some(engine) = engine::engine_near_exe() {
+            saved.settings.engine_dir = engine;
+        }
         // optional command line: VtechCryptoForecaster.exe ETH [1d]  -> analyze that coin on start
         let args: Vec<String> = std::env::args().skip(1).collect();
         let auto = !args.is_empty();
@@ -146,6 +160,8 @@ impl App {
             log: Vec::new(),
             show_settings: false,
             show_about: false,
+            logo: load_logo(&cc.egui_ctx, "vtech-logo", LOGO_PNG),
+            mark: load_logo(&cc.egui_ctx, "vtech-mark", MARK_PNG),
             first_frame: true,
             auto_analyze: auto,
             track: None,
@@ -489,6 +505,9 @@ impl App {
 
     fn top_bar(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
+            if let Some(mark) = &self.mark {
+                ui.add(egui::Image::new(mark).fit_to_exact_size(egui::Vec2::splat(26.0)).corner_radius(5.0));
+            }
             ui.heading(RichText::new("V-tech").strong().color(Color32::from_rgb(37, 99, 235)));
             ui.heading("Crypto Forecaster");
             ui.add_space(16.0);
@@ -1044,12 +1063,16 @@ impl App {
         let mut open = self.show_about;
         egui::Window::new("About").open(&mut open).resizable(false).collapsible(false).show(ctx, |ui| {
             ui.vertical_centered(|ui| {
-                ui.heading(RichText::new("V-tech").strong().color(Color32::from_rgb(37, 99, 235)));
+                if let Some(logo) = &self.logo {
+                    ui.add(egui::Image::new(logo).fit_to_exact_size(egui::Vec2::splat(72.0)).corner_radius(12.0));
+                    ui.add_space(4.0);
+                }
                 ui.heading(APP_NAME);
                 ui.label(format!("Version {VERSION}"));
                 ui.add_space(6.0);
-                ui.label("Forecasts how big crypto price moves will be, with time-series and deep-learning");
-                ui.label("models, and tests every model against the naive forecast before trusting it.");
+                ui.set_max_width(340.0);
+                ui.label("Forecasts how big crypto price moves will be with time-series and deep-learning \
+                          models, and tests every model against the naive forecast before trusting it.");
                 ui.add_space(6.0);
                 ui.hyperlink_to("vtech-software.github.io", WEBSITE);
                 ui.add_space(6.0);
@@ -1152,6 +1175,13 @@ fn horizon_label(hours: f64) -> String {
         let h = hours.round() as u32;
         format!("Next {h} hour{}", if h == 1 { "" } else { "s" })
     }
+}
+
+/// The V-tech logo as a texture for the toolbar and About box (None if the image cannot be read).
+fn load_logo(ctx: &egui::Context, name: &str, png: &[u8]) -> Option<egui::TextureHandle> {
+    let icon = eframe::icon_data::from_png_bytes(png).ok()?;
+    let image = egui::ColorImage::from_rgba_unmultiplied([icon.width as usize, icon.height as usize], &icon.rgba);
+    Some(ctx.load_texture(name, image, egui::TextureOptions::LINEAR))
 }
 
 /// A coin's chart data from its overview row; the color follows its box at the top (1st box blue, ...).
