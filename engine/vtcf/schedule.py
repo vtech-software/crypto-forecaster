@@ -9,8 +9,10 @@ console window (pythonw). Everything they do is written to data/auto.log.
 """
 from __future__ import annotations
 
+import os
 import subprocess
 import sys
+import time
 import traceback
 from datetime import datetime
 from pathlib import Path
@@ -23,6 +25,8 @@ WEEKLY = rf"{TASK_FOLDER}\Weekly backtest"
 ENGINE_DIR = Path(__file__).resolve().parents[1]
 RUNNER = ENGINE_DIR / "run_auto.py"
 LOG = config.DATA_DIR / "auto.log"
+LOCK = config.DATA_DIR / "auto.lock"
+STALE_LOCK_MINUTES = 30            # a lock older than this was left by a run that crashed
 
 
 def _log(msg: str) -> None:
@@ -65,6 +69,63 @@ def auto(retrain: bool = False, direction: bool = False, db_path=None) -> dict:
             summary["errors"].append(f"{sym} {iv}: {e}")
     _log("run finished")
     return summary
+
+
+def _take_lock() -> bool:
+    try:
+        fd = os.open(LOCK, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+    except FileExistsError:
+        try:
+            if time.time() - LOCK.stat().st_mtime > STALE_LOCK_MINUTES * 60:
+                LOCK.unlink()
+                _log("removed a stale lock left by an earlier run")
+                return _take_lock()
+        except FileNotFoundError:
+            return _take_lock()
+        return False
+    with os.fdopen(fd, "w") as f:
+        f.write(str(os.getpid()))
+    return True
+
+
+def run_locked(retrain: bool = False, direction: bool = False, db_path=None, wait_minutes: float = 10,
+               out: str | None = None) -> dict:
+    """auto() that never overlaps another run (the hourly task, or a run started by Jarvis),
+    then writes the status snapshot. If a run is already going, wait for it to finish and use
+    its results instead of repeating the work."""
+    from . import snapshot
+    LOCK.parent.mkdir(parents=True, exist_ok=True)
+    started = time.time()
+    res = None
+    if _take_lock():
+        try:
+            res = auto(retrain=retrain, direction=direction, db_path=db_path)
+        finally:
+            LOCK.unlink(missing_ok=True)
+    else:
+        _log("another run is in progress - waiting for it")
+        while LOCK.exists() and time.time() - started < wait_minutes * 60:
+            time.sleep(2)
+        if LOCK.exists():
+            res = {"coins": [], "errors": ["another run is still busy"], "busy": True}
+            _log("gave up waiting for the other run")
+        else:
+            res = {"coins": [], "errors": [], "skipped": "another run just updated everything"}
+    last_run = {"finished_utc": db.utc_now_iso(), "seconds": round(time.time() - started, 1),
+                "updated": res["coins"], "errors": res["errors"],
+                "skipped": res.get("skipped"), "busy": bool(res.get("busy"))}
+    try:
+        conn = db.connect(db_path)
+        try:
+            paths = snapshot.write(conn, extra=out, last_run=last_run)
+        finally:
+            conn.close()
+        _log("status snapshot written: " + ", ".join(str(p) for p in paths))
+        res["snapshot"] = [str(p) for p in paths]
+    except Exception as e:                             # the forecasts are saved; only the summary failed
+        _log(f"status snapshot ERROR {e}")
+        res["errors"].append(f"snapshot: {e}")
+    return res
 
 
 # ------------------------------------------------------------------ Task Scheduler

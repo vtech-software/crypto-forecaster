@@ -234,3 +234,26 @@ python -m vtcf schedule remove
   the volatility backtests so the chosen models stay current. They run while
   you are signed in, with no console window, and log to `data\auto.log`.
   Every forecast also retrains its model on all history up to that hour.
+
+## Status snapshot for Jarvis
+
+Every automatic run now ends by writing a short summary of the watched coins to
+`data\status\crypto-forecaster.json`, so the Jarvis assistant can read it and give a spoken rundown.
+
+```
+pythonw run_auto.py --out C:\vtech-software\shared\status\crypto-forecaster.json
+                                   update now (what Jarvis runs), and also write a copy there
+python -m vtcf snapshot            just rewrite the summary from saved data (fast, no internet)
+python -m vtcf snapshot --out C:\vtech-software\shared\status\crypto-forecaster.json
+```
+
+- Runs never overlap. A lock file (`data\auto.lock`) stops a run started by Jarvis from colliding
+  with the hourly task; the second one waits (up to 10 minutes, `--wait N`) and then uses the
+  first one's results. A lock older than 30 minutes, left by a crash, is cleared automatically.
+- If the latest candle was already analysed, nothing is retrained, so an extra run is quick.
+- `run_auto.py` exit codes: 0 ok, 1 a coin failed, 4 another run was still busy.
+- For each coin the summary has the price and its 24-hour change, the expected move size for each
+  horizon (with the price range and the Calm/Normal/Turbulent gauge), direction calls only where a
+  backtest proved an edge, the live track record (how often the real move stayed inside the
+  forecast range, over the last 7 days and overall) and the paper account.
+- The file is replaced in one step, so a reader never sees half of it.

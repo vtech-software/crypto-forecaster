@@ -428,10 +428,24 @@ def cmd_watch(args) -> int:
 
 def cmd_auto(args) -> int:
     from . import schedule
-    res = schedule.auto(retrain=args.retrain, direction=args.direction, db_path=args.db)
+    res = schedule.run_locked(retrain=args.retrain, direction=args.direction, db_path=args.db,
+                              out=args.out, wait_minutes=args.wait)
     if args.json:
         print(json.dumps({"ok": not res["errors"], **res}))
-    return 1 if res["errors"] else 0
+    return 4 if res.get("busy") else (1 if res["errors"] else 0)
+
+
+def cmd_snapshot(args) -> int:
+    """Write the status snapshot for Jarvis from what is already saved (no network, no retraining)."""
+    from . import snapshot
+    conn = db.connect(args.db)
+    paths = snapshot.write(conn, extra=args.out)
+    if args.json:
+        print(json.dumps({"ok": True, "written": [str(p) for p in paths]}))
+    else:
+        for p in paths:
+            print(f"Status snapshot written: {p}")
+    return 0
 
 
 def cmd_schedule(args) -> int:
@@ -637,8 +651,15 @@ def build_parser() -> argparse.ArgumentParser:
     au = sub.add_parser("auto", help="one automatic run over the watchlist (what the schedule runs)")
     au.add_argument("--retrain", action="store_true", help="re-run the volatility backtests first")
     au.add_argument("--direction", action="store_true", help="with --retrain: direction backtests too")
+    au.add_argument("--out", help="also write the status snapshot to this file")
+    au.add_argument("--wait", type=float, default=10, help="minutes to wait for a run already going")
     au.add_argument("--json", action="store_true", default=argparse.SUPPRESS)
     au.set_defaults(func=cmd_auto)
+
+    sn = sub.add_parser("snapshot", help="status summary for Jarvis, from saved data (fast)")
+    sn.add_argument("--out", help="also write a copy to this file")
+    sn.add_argument("--json", action="store_true", default=argparse.SUPPRESS)
+    sn.set_defaults(func=cmd_snapshot)
 
     sc = sub.add_parser("schedule", help="automatic hourly forecasts and weekly backtests (Windows)")
     sc.add_argument("action", choices=["install", "remove", "status"])
