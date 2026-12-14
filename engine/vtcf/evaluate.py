@@ -10,7 +10,7 @@ p-values: small = unlikely to be luck.
 Holm's method then corrects for testing many models at once, so that one
 lucky model out of many is not called an edge.
 
-(c) 2026 V-tech Software LLC. All rights reserved.
+(c) 2026 V-tech Software LLC. Licensed under the MIT License.
 """
 from __future__ import annotations
 

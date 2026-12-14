@@ -1,6 +1,6 @@
 //! Price chart with the forecast range drawn ahead of the last candle.
 //!
-//! (c) 2026 V-tech Software LLC. All rights reserved.
+//! (c) 2026 V-tech Software LLC. Licensed under the MIT License.
 
 use crate::engine::Forecast;
 use chrono::{TimeZone, Utc};

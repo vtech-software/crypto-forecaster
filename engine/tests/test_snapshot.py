@@ -1,7 +1,7 @@
 """Status snapshot for Jarvis, and runs that never overlap.
 
 Run from the engine folder:  python -m unittest -v tests.test_snapshot
-(c) 2026 V-tech Software LLC. All rights reserved.
+(c) 2026 V-tech Software LLC. Licensed under the MIT License.
 """
 import json
 import os

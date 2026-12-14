@@ -7,7 +7,7 @@ and run a paper account that follows the forecasts.
                   forecast volatility) of the coin, against buy and hold
   watchlist       coins the scheduled runs keep up to date
 
-(c) 2026 V-tech Software LLC. All rights reserved.
+(c) 2026 V-tech Software LLC. Licensed under the MIT License.
 """
 from __future__ import annotations
 

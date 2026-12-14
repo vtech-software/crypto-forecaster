@@ -1,6 +1,6 @@
 """Coin summary for the app's 2x2 grid and Compare chart: trimmed prices and forecast ranges.
 
-(c) 2026 V-tech Software LLC. All rights reserved.
+(c) 2026 V-tech Software LLC. Licensed under the MIT License.
 """
 import tempfile
 import unittest

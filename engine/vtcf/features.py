@@ -1,7 +1,7 @@
 """Features known at the close of each candle (no look-ahead).
 
 Windows are counted in candles, so the same code serves hourly and daily data.
-(c) 2026 V-tech Software LLC. All rights reserved.
+(c) 2026 V-tech Software LLC. Licensed under the MIT License.
 """
 from __future__ import annotations
 

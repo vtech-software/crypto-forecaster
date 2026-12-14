@@ -4,7 +4,7 @@ For each horizon the model is the one the last backtest chose (the
 selected_models table). Without a backtest: volatility uses HAR-RV,
 and direction is not forecast, because no model has proven an edge.
 
-(c) 2026 V-tech Software LLC. All rights reserved.
+(c) 2026 V-tech Software LLC. Licensed under the MIT License.
 """
 from __future__ import annotations
 

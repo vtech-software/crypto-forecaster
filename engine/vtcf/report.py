@@ -1,7 +1,7 @@
 """HTML backtest report: verdict, leaderboards and charts in one file.
 
 Opens in any browser; no internet needed.
-(c) 2026 V-tech Software LLC. All rights reserved.
+(c) 2026 V-tech Software LLC. Licensed under the MIT License.
 """
 from __future__ import annotations
 

@@ -4,7 +4,7 @@ When the app runs the engine it sets VTCF_PROGRESS=1, and long steps print
 lines like  "@@PROGRESS 0.4250 Backtesting fold 3 of 9"  to stderr. The app
 turns them into its progress bar. On the command line nothing extra prints.
 
-(c) 2026 V-tech Software LLC. All rights reserved.
+(c) 2026 V-tech Software LLC. Licensed under the MIT License.
 """
 from __future__ import annotations
 

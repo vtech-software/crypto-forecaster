@@ -12,7 +12,7 @@ title, a sentence of why, and an action the app can run with one click:
   daily / hourly     look at the other candle size
   none               information only
 
-(c) 2026 V-tech Software LLC. All rights reserved.
+(c) 2026 V-tech Software LLC. Licensed under the MIT License.
 """
 from __future__ import annotations
 

@@ -6,7 +6,7 @@ Uses the Coinbase Exchange public REST API:
 Each candles call returns at most 300 candles, newest first, as
 [time, low, high, open, close, volume].
 
-(c) 2026 V-tech Software LLC. All rights reserved.
+(c) 2026 V-tech Software LLC. Licensed under the MIT License.
 """
 from __future__ import annotations
 

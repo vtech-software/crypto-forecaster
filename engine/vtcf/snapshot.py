@@ -9,7 +9,7 @@ Every automatic run (run_auto.py) writes it at the end too.
 
 Layout (schema 1): see README "Status snapshot for Jarvis".
 
-(c) 2026 V-tech Software LLC. All rights reserved.
+(c) 2026 V-tech Software LLC. Licensed under the MIT License.
 """
 from __future__ import annotations
 

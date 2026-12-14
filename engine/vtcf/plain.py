@@ -5,7 +5,7 @@ mean, and what the forecasts can and cannot be used for. The models have
 shown they can forecast how big moves will be, not which way, so nothing
 here ever says when to buy or sell.
 
-(c) 2026 V-tech Software LLC. All rights reserved.
+(c) 2026 V-tech Software LLC. Licensed under the MIT License.
 """
 from __future__ import annotations
 

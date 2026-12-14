@@ -5,7 +5,7 @@ On Windows this uses Task Scheduler (two tasks in the folder
 "V-tech Crypto Forecaster"). They run while you are signed in, with no
 console window (pythonw). Everything they do is written to data/auto.log.
 
-(c) 2026 V-tech Software LLC. All rights reserved.
+(c) 2026 V-tech Software LLC. Licensed under the MIT License.
 """
 from __future__ import annotations
 

@@ -4,7 +4,7 @@ First run for a symbol: walks backward from now to the start of its
 history (or to --since). Later runs: fetch only candles newer than the
 last stored one. The candle still forming is never stored.
 
-(c) 2026 V-tech Software LLC. All rights reserved.
+(c) 2026 V-tech Software LLC. Licensed under the MIT License.
 """
 from __future__ import annotations
 

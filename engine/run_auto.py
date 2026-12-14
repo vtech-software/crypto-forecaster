@@ -9,7 +9,7 @@ Runs never overlap: if one is already going, this waits for it (up to 10 minutes
 
 Exit codes: 0 ok, 1 a coin failed, 4 another run was still busy.
 
-(c) 2026 V-tech Software LLC. All rights reserved.
+(c) 2026 V-tech Software LLC. Licensed under the MIT License.
 """
 import argparse
 import os

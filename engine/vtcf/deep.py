@@ -4,7 +4,7 @@ Each model reads the last SEQ_LEN candles (one week of hourly data) and
 forecasts the return for every horizon at once, so it is trained once
 per walk-forward fold. Training uses the GPU when one is available.
 
-(c) 2026 V-tech Software LLC. All rights reserved.
+(c) 2026 V-tech Software LLC. Licensed under the MIT License.
 """
 from __future__ import annotations
 

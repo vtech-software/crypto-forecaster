@@ -1,6 +1,6 @@
 """V-tech Crypto Forecaster - settings and paths.
 
-(c) 2026 V-tech Software LLC. All rights reserved.
+(c) 2026 V-tech Software LLC. Licensed under the MIT License.
 """
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ from pathlib import Path
 
 APP_NAME = "V-tech Crypto Forecaster"
 VERSION = "0.1.0"
-COPYRIGHT = "\u00a9 2026 V-tech Software LLC. All rights reserved."
+COPYRIGHT = "\u00a9 2026 V-tech Software LLC. Licensed under the MIT License."
 
 # Source-Code/engine/vtcf/config.py -> parents[3] = C:\temp\crypto-forecaster
 PROJECT_ROOT = Path(__file__).resolve().parents[3]

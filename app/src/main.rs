@@ -3,7 +3,7 @@
 //! The window is a front end for the Python engine in ../engine: it runs
 //! `python -m vtcf ... --json` in the background and shows the results.
 //!
-//! (c) 2026 V-tech Software LLC. All rights reserved.
+//! (c) 2026 V-tech Software LLC. Licensed under the MIT License.
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
@@ -22,7 +22,7 @@ const APP_ICON_PNG: &[u8] = include_bytes!("../assets/app_icon.png");
 const LOGO_PNG: &[u8] = include_bytes!("../assets/logo.png");
 const MARK_PNG: &[u8] = include_bytes!("../assets/mark.png");
 const VERSION: &str = env!("CARGO_PKG_VERSION");
-const COPYRIGHT: &str = "\u{a9} 2026 V-tech Software LLC. All rights reserved.";
+const COPYRIGHT: &str = "\u{a9} 2026 V-tech Software LLC. Licensed under the MIT License.";
 const WEBSITE: &str = "https://vtech-software.github.io";
 
 fn main() -> eframe::Result<()> {

@@ -1,6 +1,6 @@
 //! Runs the Python engine (`python -m vtcf ... --json`) in the background.
 //!
-//! (c) 2026 V-tech Software LLC. All rights reserved.
+//! (c) 2026 V-tech Software LLC. Licensed under the MIT License.
 
 use serde::{Deserialize, Serialize};
 use std::io::{BufRead, BufReader, Read};

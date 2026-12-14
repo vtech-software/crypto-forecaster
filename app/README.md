@@ -3,7 +3,7 @@
 Rust + egui front end. It runs the Python engine (`python -m vtcf ... --json`)
 in the background, with no console windows, and shows the results.
 
-(c) 2026 V-tech Software LLC. All rights reserved.
+(c) 2026 V-tech Software LLC. Licensed under the MIT License.
 
 ## Build
 

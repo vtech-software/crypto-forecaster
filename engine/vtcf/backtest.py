@@ -6,7 +6,7 @@ that ended before the fold started - with a gap of h candles so no
 training target peeks into the fold - then forecasts every candle in it.
 Results and every forecast are saved to SQLite.
 
-(c) 2026 V-tech Software LLC. All rights reserved.
+(c) 2026 V-tech Software LLC. Licensed under the MIT License.
 """
 from __future__ import annotations
 

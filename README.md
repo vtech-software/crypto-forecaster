@@ -1,7 +1,7 @@
 # V-tech Crypto Forecaster
 
 AI crypto price forecasting with time-series and deep learning models.
-Personal-use desktop app. © 2026 V-tech Software LLC. All rights reserved.
+Free desktop app. © 2026 V-tech Software LLC. Licensed under the MIT License.
 
 ## Folder layout
 

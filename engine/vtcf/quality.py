@@ -1,6 +1,6 @@
 """Data quality checks: missing candles, bad prices, stale data.
 
-(c) 2026 V-tech Software LLC. All rights reserved.
+(c) 2026 V-tech Software LLC. Licensed under the MIT License.
 """
 from __future__ import annotations
 

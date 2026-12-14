@@ -1,7 +1,7 @@
 """Phase 4 tests - significance tests, verdict, model selection and report.
 
 Run from the engine folder:  python -m unittest -v
-(c) 2026 V-tech Software LLC. All rights reserved.
+(c) 2026 V-tech Software LLC. Licensed under the MIT License.
 """
 import tempfile
 import unittest

@@ -1,7 +1,7 @@
 """Phase 1 tests - run from the engine folder:  python -m unittest -v
 
 Uses a fake Coinbase so no internet is needed.
-(c) 2026 V-tech Software LLC. All rights reserved.
+(c) 2026 V-tech Software LLC. Licensed under the MIT License.
 """
 import unittest
 

@@ -20,7 +20,7 @@ Rust app). Progress messages go to stderr so stdout stays clean JSON.
 
 Exit codes: 0 ok, 1 error, 2 unknown symbol, 3 network problem.
 
-(c) 2026 V-tech Software LLC. All rights reserved.
+(c) 2026 V-tech Software LLC. Licensed under the MIT License.
 """
 from __future__ import annotations
 

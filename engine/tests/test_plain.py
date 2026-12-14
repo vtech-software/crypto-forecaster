@@ -1,7 +1,7 @@
 """Plain-English summaries: every case reads sensibly and never says when to buy or sell.
 
 Run from the engine folder:  python -m unittest -v
-(c) 2026 V-tech Software LLC. All rights reserved.
+(c) 2026 V-tech Software LLC. Licensed under the MIT License.
 """
 import unittest
 

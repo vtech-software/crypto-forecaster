@@ -10,7 +10,7 @@ Each model forecasts the target over the next h candles: the log return
   har    HAR-RV: volatility from the last candle, day and week (volatility only)
   lgbm   LightGBM gradient-boosted trees on the engineered features
 
-(c) 2026 V-tech Software LLC. All rights reserved.
+(c) 2026 V-tech Software LLC. Licensed under the MIT License.
 """
 from __future__ import annotations
 
